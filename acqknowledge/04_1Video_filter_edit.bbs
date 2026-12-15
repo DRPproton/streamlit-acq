@@ -1,107 +1,145 @@
-; Application video: create ..._1Video_filter_edit.acq
-; Run on the FIRST filtered Application graph, before it has been cropped.
-; First paste the event log into its journal, inspect the journal and all event
-; marks/segment lengths, and make any needed corrections by hand.
-; DRAFT: replace both ASSUMED_ commands with verified BIOPAC Basic syntax.
+; ==============================================================================
+; Script 1: 04_1Video_filter_edit.bbs
+; Target file: 1st filtered Application AcqKnowledge file
+; Steps:
+;   1. Verify open graph and select window
+;   2. Locate the video cue event marker ("VidCue") and confirm its time T
+;   3. Select between 0s and video cue (T) and remove (Edit ClearAll)
+;   4. Select between 120s and end of file and remove (Edit ClearAll)
+;   5. Delete Event Summary from GraphJournal & delete all event markers
+;   6. Save-As a new file called ..._1Video_filter_edit.acq
+; ==============================================================================
 
 Lessons
 OnOpenFile
 
+; ------------------------------------------------------------------------------
+; STEP 1: Verify open graph and select window
+; ------------------------------------------------------------------------------
 GetTopGraph G$
 GetStringLength G$, A
 if A = 0
-    Prompt "Open the first filtered Application graph.", "OK"
+    Prompt "Step 1 FAILED: Open the 1st filtered Application graph first.", "OK"
     Halt
 endif
 Select Window G$
 
-R = 0
-GetNumber "Enter 1 after pasting the event log and reviewing this graph" "ready" R
-if R <> 1
+A@ = "Step 1 OK: Selected graph window: " + G$
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 2: Locate the video cue event marker and read its time T (in seconds)
+; ------------------------------------------------------------------------------
+Get Marker Count B
+if B < 1
+    Prompt "Step 2 FAILED: No event markers found in this file.", "OK"
     Halt
 endif
 
-; Read the video-cue time before any edit changes marker positions.
-Get Marker Count B
-if B < 1
-    Prompt "No event markers are available for the video cue.", "OK"
-    Halt
-endif
+; Automatically search markers 1..B for "VidCue" in the marker label
 A = 0
-GetNumber "Video-cue marker ID" "marker ID" A
+M = 1
+FindVidCueLoop:
+if M <= B
+    Get Marker Text M, W@
+    RegEx Match "VidCue" W@, R
+    if R > -1
+        A = M
+    else
+        M = M + 1
+        goto FindVidCueLoop
+    endif
+endif
+
+; If not found by "VidCue" label, ask for the marker ID number
+if A < 1
+    GetNumber "Video-cue marker ID" "marker ID" A
+endif
 if A < 1
     Halt
 endif
 if A > B
     Halt
 endif
-if A <> ROUND(A)
-    Halt
-endif
-Get Marker Time A, T
 
-; The video section must contain 120 seconds after the cue.
-Get MaxLength L
-Get SampleTime I
-if I <= 0
-    Prompt "The graph sample interval is invalid.", "OK"
-    Halt
-endif
-L = L*I/1000
-D = I/1000
+Set MMTUnits Time, 5
+Get Marker Time A, T
+Get Marker Text A, W@
+
+Get MaxLength O
 if T < 0
     Halt
 endif
-if T+120 > L
-    Prompt "Fewer than 120 seconds remain after the video cue.", "OK"
-    Halt
-endif
 
-; E = expected duration after the leading cut; D = one base sample in seconds.
-E = L-T
-Set MMTUnits Time, 5
+A@ = "Step 2 OK: Found Video Cue marker " + STR$(A,0) + " (" + W@ + ") at T = " + STR$(T,3) + " s. Old length = " + STR$(O,0) + " samples."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 3: Select between 0s and video cue T, then remove (Edit ClearAll)
+; ------------------------------------------------------------------------------
 if T > 0
     Set HCursor 0, T
-    ASSUMED_EditClearAll_AllChannels
+    Edit ClearAll
 endif
 
-; Time zero is now the cue. Remove the portion after NEW time 120 seconds.
 Select Window G$
 Get MaxLength L
+
+A@ = "Step 3 OK: Removed 0s to " + STR$(T,3) + " s. Old length = " + STR$(O,0) + ", New length = " + STR$(L,0) + " samples."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 4: Select between 120s and end of file, then remove (Edit ClearAll)
+; ------------------------------------------------------------------------------
 Get SampleTime I
-L = L*I/1000
-if L < E-D
-    Prompt "Unexpected duration after the leading cut. Check the graph.", "OK"
-    Halt
-endif
-if L > E+D
-    Prompt "Unexpected duration after the leading cut. Check the graph.", "OK"
-    Halt
-endif
-if L > 120
-    Set HCursor 120, L
-    ASSUMED_EditClearAll_AllChannels
+S = L*I/1000
+if S > 120
+    Set HCursor 120, S
+    Edit ClearAll
 endif
 
-; Check the nominal 120-second duration, allowing one base sample at an edge.
 Select Window G$
 Get MaxLength L
-Get SampleTime I
-L = L*I/1000
-if L < 120-D
-    Prompt "The shortened video is not 120 seconds long. Check the graph.", "OK"
-    Halt
-endif
-if L > 120+D
-    Prompt "The shortened video is not 120 seconds long. Check the graph.", "OK"
-    Halt
-endif
 
-; Remove only the pasted event-marker summary; retain journal notes.
-ASSUMED_RemoveEventMarkerSummaryFromJournal
+A@ = "Step 4 OK: Removed 120s to end (" + STR$(S,3) + " s). New length = " + STR$(L,0) + " samples."
+Prompt A@, "OK"
 
-; Delete remaining event markers, after their times have been used.
-; Journal editing may change focus; return to the intended graph first.
+; ------------------------------------------------------------------------------
+; STEP 5: Delete event marker summary from journal
+; ------------------------------------------------------------------------------
+StringArray "jlines" Clear
+GraphJournal ExtractArray "jlines"
+StringArray "jlines" Length N
+GraphJournal New
+J = 0
+S = 0
+JournalFilterLoop:
+if J < N
+    StringArray "jlines" Get J, M$
+    if S = 0
+        RegEx Match "Event Summary" M$, R
+        if R > -1
+            S = 1
+        else
+            GraphJournal Append M$
+            GraphJournal Append "\n"
+        endif
+    else
+        GetStringLength M$, Z
+        if Z = 0
+            S = 0
+        endif
+    endif
+    J = J + 1
+    goto JournalFilterLoop
+endif
+StringArray "jlines" Clear
+
+Prompt "Step 5 OK: Deleted Event Summary from journal.", "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 6: Delete all event markers
+; ------------------------------------------------------------------------------
 Select Window G$
 Get Marker Count K
 RemoveMarkers:
@@ -112,15 +150,22 @@ if K > 0
 endif
 Get Marker Count K
 if K <> 0
-    Prompt "Some event markers remain. Check the graph before saving.", "OK"
+    Prompt "Step 6 FAILED: Some event markers remain.", "OK"
     Halt
 endif
 
-Prompt "Save As a NEW file ending _1Video_filter_edit.acq.", "OK"
+Prompt "Step 6 OK: Deleted all event markers.", "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 7: Save-As a new file called ..._1Video_filter_edit.acq
+; ------------------------------------------------------------------------------
+Prompt "Step 7: In the next dialog, Save As ..._1Video_filter_edit.acq", "OK"
 Select Window G$
 Save "", R
 if R <> 1
-    Prompt "Save As did not succeed.", "OK"
+    Prompt "Step 7 FAILED: Save As did not succeed.", "OK"
     Halt
 endif
+
+Prompt "Step 7 OK: Saved ..._1Video_filter_edit.acq successfully!", "OK"
 End

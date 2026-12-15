@@ -143,10 +143,16 @@ def calculate_baseline(channel, acq_data):
         start_index = int(start_time * fs)
         end_index = int(end_time * fs)
 
+        if end_index > len(channel.data):
+            continue
+
         section = channel.data[start_index:end_index]
 
         means.append(np.mean(section))
         start_times.append(start_time)
+
+    if not means:
+        raise ValueError("No complete 60-second baseline window available after FURROW1.")
 
     min_idx = np.argmin(means)
 

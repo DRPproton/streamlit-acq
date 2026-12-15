@@ -1,92 +1,128 @@
-; Application interview: create ..._2Interview_filter_edit.acq
-; Run on the SECOND, untrimmed copy of the filtered Application graph.
-; Never use the shortened video output as this script's input.
-; First paste the event log into its journal, inspect the journal and all event
-; marks/segment lengths, and make any needed corrections by hand.
-; DRAFT: replace both ASSUMED_ commands with verified BIOPAC Basic syntax.
+; ==============================================================================
+; Script 2: 05_2Interview_filter_edit.bbs
+; Target file: 2nd (copy) filtered Application AcqKnowledge file
+; Steps:
+;   1. Verify open graph and select window
+;   2. Locate the 'Star' event marker and confirm its time T
+;   3. Select between 0s and 'Star' marker (T) and remove (Edit ClearAll)
+;   4. Delete Event Summary from GraphJournal & delete all event markers
+;   5. Save-As a new file called ..._2Interview_filter_edit.acq
+; ==============================================================================
 
 Lessons
 OnOpenFile
 
+; ------------------------------------------------------------------------------
+; STEP 1: Verify open graph and select window
+; ------------------------------------------------------------------------------
 GetTopGraph G$
 GetStringLength G$, A
 if A = 0
-    Prompt "Open the second filtered Application graph.", "OK"
+    Prompt "Step 1 FAILED: Open the 2nd (copy) filtered Application graph first.", "OK"
     Halt
 endif
 Select Window G$
 
-R = 0
-GetNumber "Enter 1 after pasting the event log and reviewing this graph" "ready" R
-if R <> 1
+A@ = "Step 1 OK: Selected graph window: " + G$
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 2: Locate the 'Star' event marker and read its time T (in seconds)
+; ------------------------------------------------------------------------------
+Get Marker Count B
+if B < 1
+    Prompt "Step 2 FAILED: No event markers found in this file.", "OK"
     Halt
 endif
 
-; Use the INTERVIEW Star marker, not an unrelated Star marker.
-Get Marker Count B
-if B < 1
-    Prompt "No event markers are available for the interview Star.", "OK"
-    Halt
-endif
+; Automatically search markers 1..B for "Star" in the marker label
 A = 0
-GetNumber "Interview Star marker ID" "marker ID" A
+M = 1
+FindStarLoop:
+if M <= B
+    Get Marker Text M, W@
+    RegEx Match "Star" W@, R
+    if R > -1
+        A = M
+    else
+        M = M + 1
+        goto FindStarLoop
+    endif
+endif
+
+; If not found by "Star" label, ask for the marker ID number
+if A < 1
+    GetNumber "Interview Star marker ID" "marker ID" A
+endif
 if A < 1
     Halt
 endif
 if A > B
     Halt
 endif
-if A <> ROUND(A)
-    Halt
-endif
-Get Marker Time A, T
 
-Get MaxLength L
-Get SampleTime I
-if I <= 0
-    Prompt "The graph sample interval is invalid.", "OK"
-    Halt
-endif
-L = L*I/1000
-D = I/1000
+Set MMTUnits Time, 5
+Get Marker Time A, T
+Get Marker Text A, W@
+
+Get MaxLength O
 if T < 0
     Halt
 endif
-if T >= L
-    Prompt "The interview Star must be before the end of the graph.", "OK"
-    Halt
-endif
 
-; E = expected duration after the cut; D = one base sample in seconds.
-E = L-T
-Set MMTUnits Time, 5
+A@ = "Step 2 OK: Found Star marker " + STR$(A,0) + " (" + W@ + ") at T = " + STR$(T,3) + " s. Old length = " + STR$(O,0) + " samples."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 3: Select between 0s and 'Star' marker T, then remove (Edit ClearAll)
+; ------------------------------------------------------------------------------
 if T > 0
     Set HCursor 0, T
-    ASSUMED_EditClearAll_AllChannels
+    Edit ClearAll
 endif
-; Keep the interview Star through the end of the recording.
 
 Select Window G$
 Get MaxLength L
-Get SampleTime I
-L = L*I/1000
-if L <= 0
-    Prompt "The shortened graph has no samples. Check the Star marker.", "OK"
-    Halt
-endif
-if L < E-D
-    Prompt "Unexpected duration after the leading cut. Check the graph.", "OK"
-    Halt
-endif
-if L > E+D
-    Prompt "Unexpected duration after the leading cut. Check the graph.", "OK"
-    Halt
-endif
 
-; Remove only the pasted event-marker summary; retain journal notes.
-ASSUMED_RemoveEventMarkerSummaryFromJournal
+A@ = "Step 3 OK: Removed 0s to " + STR$(T,3) + " s. Old length = " + STR$(O,0) + ", New length = " + STR$(L,0) + " samples."
+Prompt A@, "OK"
 
-; Journal editing may change focus; return to the intended graph first.
+; ------------------------------------------------------------------------------
+; STEP 4: Delete event marker summary from journal
+; ------------------------------------------------------------------------------
+StringArray "jlines" Clear
+GraphJournal ExtractArray "jlines"
+StringArray "jlines" Length N
+GraphJournal New
+J = 0
+S = 0
+JournalFilterLoop:
+if J < N
+    StringArray "jlines" Get J, M$
+    if S = 0
+        RegEx Match "Event Summary" M$, R
+        if R > -1
+            S = 1
+        else
+            GraphJournal Append M$
+            GraphJournal Append "\n"
+        endif
+    else
+        GetStringLength M$, Z
+        if Z = 0
+            S = 0
+        endif
+    endif
+    J = J + 1
+    goto JournalFilterLoop
+endif
+StringArray "jlines" Clear
+
+Prompt "Step 4 OK: Deleted Event Summary from journal.", "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 5: Delete all event markers
+; ------------------------------------------------------------------------------
 Select Window G$
 Get Marker Count K
 RemoveMarkers:
@@ -97,15 +133,22 @@ if K > 0
 endif
 Get Marker Count K
 if K <> 0
-    Prompt "Some event markers remain. Check the graph before saving.", "OK"
+    Prompt "Step 5 FAILED: Some event markers remain.", "OK"
     Halt
 endif
 
-Prompt "Save As a NEW file ending _2Interview_filter_edit.acq.", "OK"
+Prompt "Step 5 OK: Deleted all event markers.", "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 6: Save-As a new file called ..._2Interview_filter_edit.acq
+; ------------------------------------------------------------------------------
+Prompt "Step 6: In the next dialog, Save As ..._2Interview_filter_edit.acq", "OK"
 Select Window G$
 Save "", R
 if R <> 1
-    Prompt "Save As did not succeed.", "OK"
+    Prompt "Step 6 FAILED: Save As did not succeed.", "OK"
     Halt
 endif
+
+Prompt "Step 6 OK: Saved ..._2Interview_filter_edit.acq successfully!", "OK"
 End

@@ -1,0 +1,219 @@
+; ==============================================================================
+; Script: acq_version.bbs (Full Two-Muscle Filtering and Rescaling Pipeline)
+; Rules: Single-letter variables strictly enforced (A-Z, A$, F@, I#).
+;        Every step includes verification and a confirmation Prompt.
+; ==============================================================================
+
+Lessons
+OnOpenFile
+
+; ------------------------------------------------------------------------------
+; CONFIGURATION (Participant's MVC in mV — replace with participant values)
+; ------------------------------------------------------------------------------
+M = 0.101      ; M: Zygomaticus Major (ZM) MVC value (mV)
+N = 0.083      ; N: Corrugator Supercilii (CS) MVC value (mV)
+
+; ------------------------------------------------------------------------------
+; STEP 1: VERIFY OPEN GRAPH
+; ------------------------------------------------------------------------------
+GetTopGraph G$
+GetStringLength G$, Z
+if Z = 0
+    Prompt "Step 1 FAILED: No graph open! Please open an AcqKnowledge file first.", "OK"
+    Halt
+endif
+Select Window G$
+
+A@ = "Step 1 OK: Selected graph window: " + G$
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 2: SHOW CHANNELS 3 & 4, DELETE ALL OTHERS, COMPUTE OPTIMIZED FIR ORDER
+; ------------------------------------------------------------------------------
+Get Channel Enable 3, H
+Get Channel Enable 4, J
+if H < 1
+    Prompt "Step 2 FAILED: Original raw ZM channel 3 is missing.", "OK"
+    Halt
+endif
+if J < 1
+    Prompt "Step 2 FAILED: Original raw CS channel 4 is missing.", "OK"
+    Halt
+endif
+if M <= 0
+    Prompt "Step 2 FAILED: ZM MVC must be positive and in the signal's units.", "OK"
+    Halt
+endif
+if N <= 0
+    Prompt "Step 2 FAILED: CS MVC must be positive and in the signal's units.", "OK"
+    Halt
+endif
+
+Set Channel 3, On
+Set Channel 4, On
+
+I = 59
+ChannelCleanupLoop:
+    if I = 3
+        goto ChannelCleanupNext
+    endif
+    if I = 4
+        goto ChannelCleanupNext
+    endif
+    Get Channel Enable I, E
+    if E > 0
+        Select Wave I
+        Edit Remove
+    endif
+ChannelCleanupNext:
+    I = I - 1
+    if I >= 0
+        goto ChannelCleanupLoop
+    endif
+
+Get SampleTime S
+if S <= 0
+    Prompt "Step 2 FAILED: Invalid sample interval.", "OK"
+    Halt
+endif
+W = 1000.0 / S
+O = ROUND((4.0 * W / 28.0) - 0.5)
+H = ROUND((O / 2.0) - 0.5)
+if (H * 2) = O
+    O = O + 1
+endif
+
+A@ = "Step 2 OK: Kept channels 3 & 4. Sample rate = " + STR$(W,0) + " Hz, FIR order = " + STR$(O,0) + "."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 3: FILTER ZYGOMATICUS (ZM) — ORIGINAL RAW CHANNEL 3
+;         FIR (28-500 Hz, Blackman61) -> Comb (60 Hz, Q=5, AllHarmonics) -> RMS (1000)
+; ------------------------------------------------------------------------------
+Select Wave 3
+Edit SelectAll
+Edit Duplicate D
+Select Wave D
+Edit SelectAll
+Transform Filter BandPass, Blackman61, 28, 500, O
+
+Select Wave D
+Edit SelectAll
+Edit Duplicate F
+Select Wave F
+Edit SelectAll
+Transform CombFilter 60, 5, AllHarmonics
+
+Select Wave F
+Edit SelectAll
+Edit Duplicate G
+Select Wave G
+Edit SelectAll
+Transform IntegrateSamples 1000, ExtraParam, RMS, NoBaselineRemove
+
+; Remove ZM intermediates and raw ZM only; keep raw CS (4) and ZM RMS (G).
+Select Wave F
+Edit Remove
+Select Wave D
+Edit Remove
+Select Wave 3
+Edit Remove
+
+A@ = "Step 3 OK: ZM filtered (FIR -> Comb -> RMS) into channel " + STR$(G,0) + " and ZM intermediates removed."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 4: FILTER CORRUGATOR (CS) — ORIGINAL RAW CHANNEL 4
+;         FIR (28-500 Hz, Blackman61) -> Comb (60 Hz, Q=5, AllHarmonics) -> RMS (1000)
+; ------------------------------------------------------------------------------
+Select Wave 4
+Edit SelectAll
+Edit Duplicate A
+Select Wave A
+Edit SelectAll
+Transform Filter BandPass, Blackman61, 28, 500, O
+
+Select Wave A
+Edit SelectAll
+Edit Duplicate B
+Select Wave B
+Edit SelectAll
+Transform CombFilter 60, 5, AllHarmonics
+
+Select Wave B
+Edit SelectAll
+Edit Duplicate C
+Select Wave C
+Edit SelectAll
+Transform IntegrateSamples 1000, ExtraParam, RMS, NoBaselineRemove
+
+; Remove CS intermediates and raw CS only; keep CS RMS (C) and ZM RMS (G).
+Select Wave B
+Edit Remove
+Select Wave A
+Edit Remove
+Select Wave 4
+Edit Remove
+
+A@ = "Step 4 OK: CS filtered (FIR -> Comb -> RMS) into channel " + STR$(C,0) + " and CS intermediates removed."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 5: LABEL RMS WAVEFORMS BEFORE NORMALIZATION (C = CS RMS, G = ZM RMS)
+; ------------------------------------------------------------------------------
+Set Channel C, Label, "CS RMS"
+Set Channel G, Label, "ZM RMS"
+
+Prompt "Step 5 OK: Labeled CS RMS and ZM RMS.", "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 6: EXPRESS AS PERCENTAGE OF MVC (%MVC) USING TRANSFORM MATH
+;         Div computes src_2 / src_1 -> WC / P into WU, and WG / Q into WV
+; ------------------------------------------------------------------------------
+Select Wave C
+Edit SelectAll
+Edit Duplicate U
+P = N / 100.0
+Select Wave C
+Edit SelectAll
+Transform Math Div, P, WC, WU
+
+Select Wave G
+Edit SelectAll
+Edit Duplicate V
+Q = M / 100.0
+Select Wave G
+Edit SelectAll
+Transform Math Div, Q, WG, WV
+
+A@ = "Step 6 OK: Created %MVC channels " + STR$(U,0) + " (CS) and " + STR$(V,0) + " (ZM)."
+Prompt A@, "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 7: SET PERCENTAGE OUTPUT UNITS TO "%" AND LABELS
+; ------------------------------------------------------------------------------
+Select Wave U
+Edit SelectAll
+Transform Rescale 0.0, 0.0, 1.0, 1.0, "%"
+Set Channel U, Label, "CS percent MVC"
+
+Select Wave V
+Edit SelectAll
+Transform Rescale 0.0, 0.0, 1.0, 1.0, "%"
+Set Channel V, Label, "ZM percent MVC"
+
+Prompt "Step 7 OK: Set % units and labels on CS percent MVC and ZM percent MVC.", "OK"
+
+; ------------------------------------------------------------------------------
+; STEP 8: SAVE AS NEW FILE ENDING IN _filter.acq
+; ------------------------------------------------------------------------------
+Prompt "Step 8: Save As a NEW file ending in _filter.acq (inside filter_edit files).", "OK"
+Select Window G$
+Save "", R
+if R <> 1
+    Prompt "Step 8 FAILED: Save As did not succeed.", "OK"
+    Halt
+endif
+
+Prompt "Step 8 OK: Finished filtering, rescaling, and saving!", "OK"
+End

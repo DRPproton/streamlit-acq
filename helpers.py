@@ -27,8 +27,14 @@ def time_by_marker(data, marker_name: str):
     if not data.event_markers:
         return None
 
+    target = marker_name.strip().casefold()
     for marker in data.event_markers:
-        if marker_name in str(marker):
+        # bioread stores labels in .text and synthetic markers use .name.
+        marker_text = getattr(marker, "text", None)
+        if marker_text is None:
+            marker_text = getattr(marker, "name", "")
+
+        if marker_text.strip().casefold() == target:
             return marker.sample_index / data.samples_per_second
     return None
 

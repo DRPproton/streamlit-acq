@@ -18,11 +18,13 @@ from journal_text_extraction import extract_journal_text_bs4
 
 MUSCLES = ["ZM", "CS"]
 
-# Each muscle uses a different marker for the max/MVC step.
-MAX_MARKERS = {
-    "ZM": "SMILE2",
-    "CS": "Furrow2",
-}
+# The first two MVC steps follow their respective baselines.
+MVC_STEPS = [
+    ("ZM", "SMILE2"),
+    ("CS", "Furrow2"),
+    ("ZM", "EyesWide1"),
+    ("CS", "Kiss1"),
+]
 
 OUTPUT_FOLDER = Path(__file__).resolve().parent
 CSV_PATH = OUTPUT_FOLDER / "result.csv"
@@ -32,18 +34,16 @@ CSV_PATH = OUTPUT_FOLDER / "result.csv"
 # 2. SMALL HELPER FUNCTIONS FOR THIS STREAMLIT PAGE
 # ============================================================
 
-def calculate_max_window(channel, start_time, end_time):
-    fs = channel.samples_per_second
-
-    start_index = int(start_time * fs)
-    end_index = int(end_time * fs)
-
-    section = channel.data[start_index:end_index]
-
-    if len(section) == 0:
-        return None
-
-    return np.max(section)
+def advance_step():
+    st.session_state.current_step += 1
+    index = st.session_state.current_step
+    if index >= len(MVC_STEPS):
+        st.session_state.stage = "review"
+    elif index < len(MUSCLES):
+        st.session_state.stage = "baseline"
+    else:
+        st.session_state.stage = "max_window"
+    st.rerun()
 
 
 # ============================================================
@@ -63,8 +63,8 @@ if "acq_data" not in st.session_state:
 if "file_signature" not in st.session_state:
     st.session_state.file_signature = None
 
-if "current_muscle" not in st.session_state:
-    st.session_state.current_muscle = 0
+if "current_step" not in st.session_state:
+    st.session_state.current_step = 0
 
 if "stage" not in st.session_state:
     st.session_state.stage = "upload"
@@ -137,14 +137,14 @@ if st.session_state.stage == "upload":
 
         st.session_state.study_id = "1000"
         st.session_state.is_test_data = True
-        st.session_state.current_muscle = 0
+        st.session_state.current_step = 0
         st.session_state.results = {}
         st.session_state.needs_manual_review = False
         st.session_state.cal_error = None
 
-        for muscle in MUSCLES:
-            st.session_state.pop(f"adjust_max_window_{muscle}", None)
-            st.session_state.pop(f"shift_{muscle}", None)
+        for _, marker_name in MVC_STEPS:
+            st.session_state.pop(f"adjust_max_window_{marker_name}", None)
+            st.session_state.pop(f"shift_{marker_name}", None)
 
         if st.session_state.is_test_data:
             st.info(
@@ -248,7 +248,7 @@ if st.session_state.stage == "overview":
 # ============================================================
 
 if st.session_state.stage == "baseline":
-    muscle_index = st.session_state.current_muscle
+    muscle_index = st.session_state.current_step
 
     if muscle_index >= len(MUSCLES):
         st.session_state.stage = "review"
@@ -258,12 +258,11 @@ if st.session_state.stage == "baseline":
 
     selected_channel = find_muscle_channel(acq_data, muscle)
 
-    if selected_channel is None:
+    if selected_channel is None or len(selected_channel.data) == 0:
         st.error(f"Could not find RMS channel for {muscle}")
         time.sleep(3)
         st.session_state.needs_manual_review = True
-        st.session_state.current_muscle += 1
-        st.rerun()
+        advance_step()
 
     # Create the result container for this muscle if needed.
     if muscle not in st.session_state.results:
@@ -337,245 +336,101 @@ if st.session_state.stage == "baseline":
             st.rerun()
     st.stop()
 
-# ============================================================
-# 10. MAX WINDOW REVIEW
-# ============================================================
-#
-# ZM -> SMILE2
-# CS -> Furrow2
-#
-# Desired behavior:
-#
-#   1. Find the correct marker.
-#   2. ALWAYS show marker +/- 2 seconds first.
-#   3. Ask the researcher:
-#          - Use this window
-#          - Change window
-#   4. If the default +/- 2 second window is accepted,
-#      calculate the max immediately.
-#   5. Only show a number input if the researcher asks to
-#      change the window.
-#   6. When changing the window, update the graph as the shift
-#      changes, then calculate only after final confirmation.
-# ============================================================
-
+# Review each MVC independently, including when an earlier marker was missing.
 if st.session_state.stage == "max_window":
-    muscle_index = st.session_state.current_muscle
-    muscle = MUSCLES[muscle_index]
-
+    index = st.session_state.current_step
+    muscle, marker_name = MVC_STEPS[index]
     selected_channel = find_muscle_channel(acq_data, muscle)
+    if selected_channel is None or len(selected_channel.data) == 0:
+        st.session_state.needs_manual_review = True
+        advance_step()
 
-    marker_name = MAX_MARKERS[muscle]
-
-    marker_time = time_by_marker(acq_data, marker_name)
+    if index < len(MUSCLES):
+        marker_time = time_by_marker(acq_data, marker_name)
+        missing_message = f"Could not find {marker_name}."
+    else:
+        cutoff = time_by_marker(acq_data, "FURROW1")
+        marker_time = None if cutoff is None else time_by_marker(
+            acq_data, marker_name, last_after=cutoff
+        )
+        missing_message = f"No verified {marker_name} after FURROW1."
 
     if marker_time is None:
-        st.error(f"Could not find marker {marker_name} for muscle {muscle}")
-        time.sleep(3)
+        st.warning(f"{missing_message} Skipping {muscle} MVC ({marker_name}).")
         st.session_state.needs_manual_review = True
-        st.session_state.current_muscle += 1
-        if muscle == "CS":
-            st.session_state.stage = "review"
-        else:
-            st.session_state.stage = 'baseline'
-        st.rerun()
+        time.sleep(2)
+        advance_step()
 
     st.write(f"### Max window for {muscle} (marker: {marker_name})")
     st.write(f"Marker time: **{marker_time:.2f} seconds**")
-
-    adjust_key = f"adjust_max_window_{muscle}"
-
-    if adjust_key not in st.session_state:
-        st.session_state[adjust_key] = False
-
-    if not st.session_state[adjust_key]:
-        shift = 2.0
-        start_time = marker_time - shift
-        end_time = marker_time + shift
-
-        max_fig = plot_channel(
-            selected_channel,
-            marker_time=marker_time,
-            marker_name=marker_name,
-            start_time=start_time,
-            end_time=end_time,
-        )
-
-        st.plotly_chart(max_fig, width="stretch")
-
-        st.info(
-            "Check the graph above. If the ±2 second window contains "
-            "the section you want, use it. Otherwise choose Change window."
-        )
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            use_default = st.button(
-                f"Use ±2 sec and calculate {muscle} max",
-                key=f"use_default_max_{muscle}",
-                type="primary",
-            )
-
-        with col2:
-            change_window = st.button(
-                "Change window",
-                key=f"change_max_window_{muscle}",
-            )
-
-        if use_default:
-            fs = selected_channel.samples_per_second
-            max_value = get_max_from_data(selected_channel, marker_time, fs, shift=shift)
-            st.session_state.results[muscle]["mvc"] = {
-                "value": float(max_value),
-                "marker": marker_name,
-                "shift": float(shift),
-                "start": float(start_time),
-                "end": float(end_time),
-            }
-
-            st.session_state.stage = "max_result"
-            st.rerun()
-
-        if change_window:
-            st.session_state[adjust_key] = True
-
-            # Start manual adjustment from the normal 2-second value.
-            shift_key = f"shift_{muscle}"
-            if shift_key not in st.session_state:
-                st.session_state[shift_key] = 2.0
-            st.rerun()
-
-        # --------------------------------------------------------
-        # 10B. MANUAL WINDOW ADJUSTMENT
-        # --------------------------------------------------------
-        # This section appears ONLY if the researcher selected
-        # "Change window" above.
-        # --------------------------------------------------------
-
-    else:
-
+    adjust_key = f"adjust_max_window_{marker_name}"
+    adjusting = st.session_state.get(adjust_key, False)
+    shift = 2.0
+    if adjusting:
         shift = st.number_input(
             "Seconds before and after the marker",
-            min_value=0.5,
-            max_value=20.0,
-            step=0.5,
-            key=f"shift_{muscle}",
+            min_value=0.5, max_value=20.0, value=2.0, step=0.5,
+            key=f"shift_{marker_name}",
         )
 
-        start_time = marker_time - shift
-        end_time = marker_time + shift
+    start_time = marker_time - shift
+    end_time = marker_time + shift
+    fs = selected_channel.samples_per_second
+    max_fig = plot_channel(
+        selected_channel, marker_time=marker_time, marker_name=marker_name,
+        start_time=start_time, end_time=end_time,
+    )
+    st.plotly_chart(max_fig, width="stretch")
+    st.caption(f"Selected window: {start_time:.2f} to {end_time:.2f} seconds")
+    complete = 0 <= start_time < end_time <= len(selected_channel.data) / fs
+    if not complete:
+        st.warning("The recording does not cover this window. Adjust it or skip this measurement.")
+    else:
+        st.info("Check the graph before confirming the calculation.")
 
-        # Streamlit reruns when the number changes, so this chart
-        # automatically previews the newly selected window.
-        max_fig = plot_channel(
-            selected_channel,
-            marker_time=marker_time,
-            marker_name=marker_name,
-            start_time=start_time,
-            end_time=end_time,
+    col1, col2 = st.columns(2)
+    with col1:
+        confirm = st.button(
+            f"Use this window and calculate {muscle} max" if adjusting
+            else f"Use ±2 sec and calculate {muscle} max",
+            key=f"confirm_{marker_name}", type="primary", disabled=not complete,
         )
-
-        st.plotly_chart(
-            max_fig,
-            width="stretch",
-        )
-
-        if st.button("Cannot find a usable window — skip max", key=f"skip_max_{muscle}", ):
-            st.session_state.results[muscle].pop("mvc", None)
-            st.session_state.needs_manual_review = True
-            st.session_state.current_muscle += 1
-
-            if st.session_state.current_muscle >= len(MUSCLES):
-                st.session_state.stage = "review"
-            else:
-                st.session_state.stage = "baseline"
-
+    with col2:
+        if st.button("Back to ±2 sec" if adjusting else "Change window",
+                     key=f"change_{marker_name}"):
+            st.session_state[adjust_key] = not adjusting
             st.rerun()
 
-        st.caption(
-            f"Adjusted review window: "
-            f"{start_time:.2f} to {end_time:.2f} seconds "
-            f"(±{shift:.1f} seconds)"
-        )
+    if st.button("Cannot find a usable window — skip max", key=f"skip_max_{marker_name}"):
+        st.session_state.needs_manual_review = True
+        advance_step()
 
-        st.info(
-            "Adjust the window until the graph looks correct. "
-            "The max is not calculated until you confirm below."
-        )
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            confirm_adjusted = st.button(
-                f"Use this window and calculate {muscle} max",
-                key=f"calculate_adjusted_max_{muscle}",
-                type="primary",
-            )
-
-        with col2:
-            use_default_again = st.button(
-                "Back to ±2 sec",
-                key=f"back_to_default_{muscle}",
-            )
-
-        if confirm_adjusted:
-            fs = selected_channel.samples_per_second
-
-            max_value = get_max_from_data(
-                selected_channel,
-                marker_time,
-                fs,
-                shift=shift,
-            )
-
-            st.session_state.results[muscle]["mvc"] = {
-                "value": float(max_value),
-                "marker": marker_name,
-                "shift": float(shift),
-                "start": float(start_time),
-                "end": float(end_time),
-            }
-
-            st.session_state.stage = "max_result"
-            st.rerun()
-
-        if use_default_again:
-            st.session_state[adjust_key] = False
-            st.rerun()
-
+    if confirm and complete:
+        try:
+            max_value = get_max_from_data(selected_channel, marker_time, fs, shift=shift)
+        except ValueError as exc:
+            st.error(f"{exc} Adjust the window or skip this measurement.")
+            st.stop()
+        st.session_state.results.setdefault(muscle, {})[marker_name] = {
+            "value": float(max_value), "marker": marker_name,
+            "shift": shift, "start": start_time, "end": end_time,
+        }
+        st.session_state.stage = "max_result"
+        st.rerun()
     st.stop()
 
-# ============================================================
-# 11. SHOW THE CALCULATED MAX
-# ============================================================
 
 if st.session_state.stage == "max_result":
-    muscle = MUSCLES[st.session_state.current_muscle]
-    mvc = st.session_state.results[muscle]["mvc"]
-
-    st.success(f"{muscle} max calculated")
-
+    muscle, marker_name = MVC_STEPS[st.session_state.current_step]
+    mvc = st.session_state.results[muscle][marker_name]
+    st.success(f"{muscle} MVC ({marker_name}) calculated")
     st.write(f"**{muscle} max:** {mvc['value']:.4f}")
-    st.write(f"Marker: {mvc['marker']}")
     st.write(f"Shift: {mvc['shift']:.1f} seconds")
-
     st.caption(f"Final max window: {mvc['start']:.2f} to {mvc['end']:.2f} seconds")
-
-    if st.button("Continue", key=f"continue_max_nuscle_{muscle}"):
-        # If another muscle remains, move to it.
-        if st.session_state.current_muscle < len(MUSCLES) - 1:
-
-            st.session_state.current_muscle += 1
-            st.session_state.stage = "baseline"
-
-        # Otherwise both muscles are complete.
-        else:
-            st.session_state.stage = "review"
-
-        st.rerun()
-
+    if st.button("Continue", key=f"continue_max_{marker_name}"):
+        advance_step()
     st.stop()
+
 # ============================================================
 # 12. FINAL REVIEW
 # ============================================================
@@ -589,8 +444,10 @@ if st.session_state.stage == 'review':
         "study_id": st.session_state.study_id,
         "CS baseline": results.get("CS", {}).get("baseline", {}).get("value"),
         "ZM baseline": results.get("ZM", {}).get("baseline", {}).get("value"),
-        "CS MVC": results.get("CS", {}).get("mvc", {}).get("value"),
-        "ZM MVC": results.get("ZM", {}).get("mvc", {}).get("value"),
+        "CS MVC": results.get("CS", {}).get("Furrow2", {}).get("value"),
+        "ZM MVC": results.get("ZM", {}).get("SMILE2", {}).get("value"),
+        "ZM MVC (EyesWide1)": results.get("ZM", {}).get("EyesWide1", {}).get("value"),
+        "CS MVC (Kiss1)": results.get("CS", {}).get("Kiss1", {}).get("value"),
         "needs_manual_review": st.session_state.needs_manual_review,
     }
 
@@ -600,7 +457,7 @@ if st.session_state.stage == 'review':
     if st.session_state.needs_manual_review:
         st.warning("Analysis finished. This recording needs manual review.")
     else:
-        st.success("All four calculations are complete.")
+        st.success("All six calculations are complete.")
 
     st.divider()
     if st.button("Save Results"):
@@ -645,11 +502,11 @@ if st.session_state.stage == 'review':
         st.session_state.needs_manual_review = False
         st.session_state.cal_error = None
 
-        st.session_state.current_muscle = 0
+        st.session_state.current_step = 0
         st.session_state.stage = "upload"
 
-        for muscle in MUSCLES:
-            st.session_state.pop(f"adjust_max_window_{muscle}", None)
-            st.session_state.pop(f"shift_{muscle}", None)
+        for _, marker_name in MVC_STEPS:
+            st.session_state.pop(f"adjust_max_window_{marker_name}", None)
+            st.session_state.pop(f"shift_{marker_name}", None)
 
         st.rerun()

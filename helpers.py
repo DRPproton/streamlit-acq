@@ -23,10 +23,11 @@ def load_acq_file(file):
     return data
 
 
-def time_by_marker(data, marker_name: str):
+def time_by_marker(data, marker_name: str, *, last_after=None):
     if not data.event_markers:
         return None
 
+    latest = None
     target = marker_name.strip().casefold()
     for marker in data.event_markers:
         # bioread stores labels in .text and synthetic markers use .name.
@@ -35,8 +36,12 @@ def time_by_marker(data, marker_name: str):
             marker_text = getattr(marker, "name", "")
 
         if marker_text.strip().casefold() == target:
-            return marker.sample_index / data.samples_per_second
-    return None
+            seconds = marker.sample_index / data.samples_per_second
+            if last_after is None:
+                return seconds
+            if seconds > last_after and (latest is None or seconds > latest):
+                latest = seconds
+    return latest
 
 
 def extract_study_id(filename: str):
@@ -99,6 +104,10 @@ def get_max_from_data(selected_channel, time, fs, shift=1):
     end_index = int(end_time * fs)
 
     section = selected_channel.data[start_index: end_index]
+    if start_time < 0 or end_time > len(selected_channel.data) / fs or not len(section):
+        raise ValueError("Incomplete MVC window.")
+    if not np.isfinite(section).all():
+        raise ValueError("The MVC window contains invalid samples.")
     return np.max(section)
 
 
